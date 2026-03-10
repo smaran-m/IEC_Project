@@ -5,3 +5,79 @@ This is a project for CS 6365 Spring 2026, Intro to Enterprise Computing.
 The goal of this project is to create an MCP server for graphics editing software like Krita and Aseprite in order to allow people to describe changes in natural language, and have them executed by an LLM via an MCP server.
 
 In the folder scripts/aseprite there is a lua script that can be loaded into Aseprite to make batch edits to multiple similar cels at once, serving as a demonstration for scripting one of these softwares.
+
+## Krita MCP Server
+
+### Architecture
+
+The Krita MCP integration has two components:
+
+1. **Krita Plugin** (`krita_plugin/`) - A Python plugin that runs inside Krita and starts a TCP server on `localhost:52152`. It receives JSON commands and executes them using the Krita Python API.
+2. **MCP Server** (`mcp_server/`) - A standalone Python MCP server that Claude (or any MCP client) connects to. It forwards tool calls to the Krita plugin over TCP.
+
+### Setup
+
+#### 1. Install the Krita plugin
+
+```bash
+python install_krita_plugin.py
+```
+
+Then in Krita:
+- Settings > Configure Krita > Python Plugin Manager
+- Enable **MCP Bridge**
+- Restart Krita
+- Tools > Scripts > **MCP Bridge: Start/Stop**
+
+#### 2. Install MCP server dependencies
+
+```bash
+pip install -r mcp_server/requirements.txt
+```
+
+#### 3. Configure your MCP client
+
+**Claude Code (CLI or VS Code extension):**
+
+```bash
+claude mcp add krita -- python path/to/mcp_server/krita_mcp_server.py
+```
+
+Or add manually to `.claude/settings.json` in the project root:
+
+```json
+{
+  "mcpServers": {
+    "krita": {
+      "command": "python",
+      "args": ["path/to/mcp_server/krita_mcp_server.py"]
+    }
+  }
+}
+```
+
+After adding, restart Claude Code (reload the VS Code window or restart the CLI). Verify with `/mcp` in chat.
+
+**Claude Desktop:**
+
+Add to `claude_desktop_config.json`:
+
+```json
+{
+  "mcpServers": {
+    "krita": {
+      "command": "python",
+      "args": ["path/to/mcp_server/krita_mcp_server.py"]
+    }
+  }
+}
+```
+
+### Available Tools
+
+| Category | Tools |
+|----------|-------|
+| Documents | `create_document`, `open_document`, `save_document`, `export_document`, `close_document`, `resize_document`, `get_active_document_info`, `list_documents`, `set_active_document` |
+| Layers | `list_layers`, `add_layer`, `remove_layer`, `set_active_layer`, `set_layer_visibility`, `set_layer_opacity`, `duplicate_layer` |
+| Drawing | `set_foreground_color`, `set_brush_preset`, `list_brush_presets`, `set_brush_size`, `fill_layer`, `set_pixel_data` |
+| Misc | `ping` |

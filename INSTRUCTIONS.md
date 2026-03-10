@@ -1,0 +1,264 @@
+# Instructions
+## Project Overview
+
+This is a **Krita MCP Server** — a Model Context Protocol integration that lets LLMs control Krita (a digital painting application) through natural language. The project also contains an Aseprite Lua script demo.
+
+## Repository Structure
+
+```
+IEC_Project/
+├── krita_plugin/                        # Krita Python plugin (runs inside Krita)
+│   ├── krita_mcp_bridge.desktop         # Plugin registration manifest
+│   └── krita_mcp_bridge/
+│       ├── __init__.py
+│       └── krita_mcp_bridge.py          # TCP server + command handlers
+├── mcp_server/                          # Standalone MCP server process
+│   ├── krita_mcp_server.py              # MCP tool definitions (connects to Krita plugin via TCP)
+│   └── requirements.txt                 # Python dependencies (mcp>=1.0.0)
+├── script/
+│   └── aseprite/
+│       └── batch_edit.lua               # Aseprite batch editing script (standalone demo)
+├── install_krita_plugin.py              # Copies plugin files into Krita's resources
+├── README.md
+└── INSTRUCTIONS.md                      # This file
+```
+
+## Architecture
+
+The system uses a **two-process architecture**:
+
+1. **Krita Plugin** (`krita_plugin/krita_mcp_bridge/krita_mcp_bridge.py`)
+   - Runs inside Krita's Python environment
+   - Starts a TCP server on `localhost:52152` (newline-delimited JSON protocol)
+   - Receives commands, executes them using the Krita Python API on the main thread
+   - Key classes: `KritaMCPBridge` (Extension), `TcpBridgeServer` (QTcpServer), `CommandHandler`
+
+2. **MCP Server** (`mcp_server/krita_mcp_server.py`)
+   - Standalone Python process using the `mcp` SDK (FastMCP)
+   - Runs on stdio transport (launched by the MCP client)
+   - Exposes tools that send JSON commands to the Krita plugin over TCP
+   - Function `send_command(command, args)` handles all TCP communication
+
+**Data flow:** MCP Client → (stdio) → MCP Server → (TCP localhost:52152) → Krita Plugin → Krita API
+
+## Prerequisites
+
+- **Python 3.10+**
+- **Krita** (5.0+ with Python plugin support)
+- **pip** for installing Python packages
+
+## How to Build / Install
+
+There is no build step. The project is pure Python.
+
+### Install the Krita plugin
+
+```bash
+python install_krita_plugin.py
+```
+
+This copies files to Krita's `pykrita/` resource directory (typically `%APPDATA%/krita/pykrita/` on Windows).
+
+After running the installer:
+1. Open Krita
+2. Settings > Configure Krita > Python Plugin Manager
+3. Enable "MCP Bridge"
+4. Restart Krita
+
+### Install MCP server dependencies
+
+```bash
+pip install -r mcp_server/requirements.txt
+```
+
+## How to Run
+
+### Start the Krita bridge
+
+In Krita: **Tools > Scripts > MCP Bridge: Start/Stop**
+
+This toggles the TCP server on/off. When running, the Krita console will show:
+```
+[MCP Bridge] Listening on localhost:52152
+```
+
+### Configure and start the MCP server
+
+The MCP server is launched automatically by the MCP client. You need to register it once.
+
+**Claude Code (recommended — works in both CLI and VS Code extension):**
+
+```bash
+claude mcp add krita -- python <absolute-path-to>/mcp_server/krita_mcp_server.py
+```
+
+Or add manually to `.claude/settings.json` in the project root:
+
+```json
+{
+  "mcpServers": {
+    "krita": {
+      "command": "python",
+      "args": ["<absolute-path-to>/mcp_server/krita_mcp_server.py"]
+    }
+  }
+}
+```
+
+After adding, restart Claude Code (reload the VS Code window with `Ctrl+Shift+P` → "Developer: Reload Window", or restart the CLI). Verify the server is connected by typing `/mcp` in chat.
+
+**Claude Desktop:**
+
+Add to your `claude_desktop_config.json` (found in `%APPDATA%/Claude/` on Windows):
+
+```json
+{
+  "mcpServers": {
+    "krita": {
+      "command": "python",
+      "args": ["<absolute-path-to>/mcp_server/krita_mcp_server.py"]
+    }
+  }
+}
+```
+
+**Manual testing (no MCP client needed):**
+
+```bash
+python mcp_server/krita_mcp_server.py
+```
+
+## How to Test
+
+### Test the TCP bridge directly
+
+With the Krita plugin running, you can test via a simple TCP client:
+
+```bash
+echo '{"command":"ping","args":{}}' | nc localhost 52152
+```
+
+Expected response: `{"result": {"pong": true, "version": "..."}}`
+
+### Test basic commands
+
+```bash
+# Get document info
+echo '{"command":"get_active_document_info","args":{}}' | nc localhost 52152
+
+# Create a document
+echo '{"command":"create_document","args":{"width":800,"height":600,"name":"Test"}}' | nc localhost 52152
+
+# List layers
+echo '{"command":"list_layers","args":{}}' | nc localhost 52152
+
+# Add a layer
+echo '{"command":"add_layer","args":{"name":"My Layer","type":"paintlayer"}}' | nc localhost 52152
+```
+
+On Windows without `nc`, use Python:
+```python
+import socket, json
+s = socket.socket()
+s.connect(("127.0.0.1", 52152))
+s.sendall(json.dumps({"command": "ping", "args": {}}).encode() + b"\n")
+print(s.recv(4096).decode())
+s.close()
+```
+
+### Test via Claude Code
+
+With the MCP server registered and Krita bridge running, you can test by chatting naturally:
+
+- "Ping Krita to check the connection"
+- "Create a new 800x600 document called Test"
+- "List the layers in the current document"
+- "Fill the active layer with blue"
+
+Use `/mcp` in Claude Code chat to check server status at any time.
+
+## TCP Protocol
+
+The Krita plugin uses **newline-delimited JSON** over TCP on port **52152**.
+
+### Request format
+```json
+{"command": "<command_name>", "args": {<arguments>}, "id": "<optional_request_id>"}
+```
+
+### Response format
+```json
+{"result": {<result_data>}, "id": "<echoed_request_id>"}
+```
+
+Error responses include an `"error"` key in the result:
+```json
+{"result": {"error": "No active document"}}
+```
+
+## Available Commands / MCP Tools
+
+### Document operations
+| Command | Args | Description |
+|---------|------|-------------|
+| `ping` | — | Connection check, returns Krita version |
+| `get_active_document_info` | — | Get active document metadata |
+| `create_document` | `width`, `height`, `name`, `colorModel`, `colorDepth`, `dpi` | Create new document |
+| `open_document` | `path` | Open a file |
+| `save_document` | `path` (optional) | Save or Save As |
+| `export_document` | `path` | Export to PNG/JPEG/etc |
+| `close_document` | — | Close active document |
+| `resize_document` | `width`, `height` | Resize canvas |
+| `list_documents` | — | List all open documents |
+| `set_active_document` | `name` or `fileName` | Switch active document |
+
+### Layer operations
+| Command | Args | Description |
+|---------|------|-------------|
+| `list_layers` | — | List all layers with properties |
+| `add_layer` | `name`, `type` | Add layer (types: `paintlayer`, `grouplayer`, `filterlayer`, `filllayer`) |
+| `remove_layer` | `name` | Remove layer by name |
+| `set_active_layer` | `name` | Set selected layer |
+| `set_layer_visibility` | `name`, `visible` | Show/hide layer |
+| `set_layer_opacity` | `name`, `opacity` (0-255) | Set layer opacity |
+| `duplicate_layer` | `name` | Duplicate a layer |
+
+### Drawing / color operations
+| Command | Args | Description |
+|---------|------|-------------|
+| `set_foreground_color` | `r`, `g`, `b`, `a` (0-255) | Set paint color |
+| `set_brush_preset` | `name` | Set brush by exact preset name |
+| `list_brush_presets` | `filter`, `limit` | List available brush presets |
+| `set_brush_size` | `size` | Set brush diameter in pixels |
+| `fill_layer` | `r`, `g`, `b`, `a` (0-255) | Fill active layer with solid color |
+| `set_pixel_data` | `x`, `y`, `width`, `height`, `pixels` | Set raw RGBA pixel data on active layer |
+
+## Key Development Notes
+
+### Adding new commands
+
+1. Add a `cmd_<name>` method to the `CommandHandler` class in `krita_plugin/krita_mcp_bridge/krita_mcp_bridge.py`
+2. Add a corresponding `@mcp.tool()` function in `mcp_server/krita_mcp_server.py` that calls `send_command("<name>", {...})`
+3. The command name in the MCP tool's `send_command` call must match the `cmd_` suffix exactly
+
+### Krita API constraints
+
+- All Krita API calls **must** run on the main (UI) thread — the `CommandHandler` runs on the main thread by design
+- Pixel data in Krita uses **BGRA** byte order internally; the `set_pixel_data` command accepts **RGBA** and converts automatically
+- `doc.refreshProjection()` must be called after modifying pixel data or layer properties for changes to appear
+- Layer `opacity` is an integer 0–255
+- The Krita Python module is `krita` (available only inside Krita's embedded Python)
+
+### Port configuration
+
+The TCP port `52152` is hardcoded as `DEFAULT_PORT` in both the plugin and MCP server. If you need to change it, update it in both files.
+
+### Error handling
+
+- If Krita is not running or the bridge is not started, the MCP server returns a descriptive error from `send_command()`
+- Each TCP request opens a new connection, sends one command, reads one response, and closes — no persistent connections
+- The plugin handles multiple concurrent TCP clients
+
+## Aseprite Script
+
+The `script/aseprite/batch_edit.lua` file is a standalone Lua script for Aseprite (not part of the MCP system). It provides a UI dialog for batch-editing unique cels across animation frames. Load it in Aseprite via File > Scripts.
