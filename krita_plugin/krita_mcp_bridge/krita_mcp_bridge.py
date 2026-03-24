@@ -10,7 +10,7 @@ import json
 import traceback
 
 from krita import Extension, Krita
-from PyQt5.QtCore import QObject, QThread, pyqtSignal, pyqtSlot, QByteArray
+from PyQt5.QtCore import QObject, QThread, pyqtSignal, pyqtSlot, QByteArray, QPointF
 from PyQt5.QtNetwork import QTcpServer, QHostAddress
 from PyQt5.QtWidgets import QMessageBox
 
@@ -231,6 +231,101 @@ class CommandHandler(QObject):
         doc.refreshProjection()
         return {"name": clone.name(), "type": clone.type()}
 
+    def cmd_rename_layer(self, args):
+        doc = Krita.instance().activeDocument()
+        if doc is None:
+            return {"error": "No active document"}
+        name = args.get("name")
+        new_name = args.get("newName")
+        if not name or not new_name:
+            return {"error": "Missing 'name' or 'newName' argument"}
+        node = self._find_node(doc.rootNode(), name)
+        if node is None:
+            return {"error": f"Layer not found: {name}"}
+        node.setName(new_name)
+        return {"oldName": name, "newName": node.name()}
+
+    def cmd_reorder_layer(self, args):
+        doc = Krita.instance().activeDocument()
+        if doc is None:
+            return {"error": "No active document"}
+        name = args.get("name")
+        index = args.get("index")
+        if not name:
+            return {"error": "Missing 'name' argument"}
+        if index is None:
+            return {"error": "Missing 'index' argument"}
+        node = self._find_node(doc.rootNode(), name)
+        if node is None:
+            return {"error": f"Layer not found: {name}"}
+        parent = node.parentNode()
+        siblings = parent.childNodes()
+        index = max(0, min(int(index), len(siblings) - 1))
+        parent.removeChildNode(node)
+        if index == 0:
+            parent.addChildNode(node, None)
+        else:
+            current_children = parent.childNodes()
+            ref_index = min(index - 1, len(current_children) - 1)
+            parent.addChildNode(node, current_children[ref_index])
+        doc.refreshProjection()
+        return {"name": node.name(), "index": index}
+
+    def cmd_merge_down(self, args):
+        doc = Krita.instance().activeDocument()
+        if doc is None:
+            return {"error": "No active document"}
+        name = args.get("name")
+        if not name:
+            return {"error": "Missing 'name' argument"}
+        node = self._find_node(doc.rootNode(), name)
+        if node is None:
+            return {"error": f"Layer not found: {name}"}
+        merged = node.mergeDown()
+        doc.refreshProjection()
+        if merged:
+            return {"mergedLayer": merged.name()}
+        return {"error": "Merge failed — no layer below or incompatible types"}
+
+    def cmd_flatten_image(self, args):
+        doc = Krita.instance().activeDocument()
+        if doc is None:
+            return {"error": "No active document"}
+        doc.flattenImage()
+        doc.refreshProjection()
+        return {"success": True}
+
+    def cmd_set_layer_blend_mode(self, args):
+        doc = Krita.instance().activeDocument()
+        if doc is None:
+            return {"error": "No active document"}
+        name = args.get("name")
+        blend_mode = args.get("blendMode")
+        if not name:
+            return {"error": "Missing 'name' argument"}
+        if not blend_mode:
+            return {"error": "Missing 'blendMode' argument"}
+        node = self._find_node(doc.rootNode(), name)
+        if node is None:
+            return {"error": f"Layer not found: {name}"}
+        node.setBlendingMode(blend_mode)
+        doc.refreshProjection()
+        return {"name": node.name(), "blendMode": node.blendingMode()}
+
+    def cmd_set_layer_locked(self, args):
+        doc = Krita.instance().activeDocument()
+        if doc is None:
+            return {"error": "No active document"}
+        name = args.get("name")
+        locked = args.get("locked", True)
+        if not name:
+            return {"error": "Missing 'name' argument"}
+        node = self._find_node(doc.rootNode(), name)
+        if node is None:
+            return {"error": f"Layer not found: {name}"}
+        node.setLocked(locked)
+        return {"name": node.name(), "locked": node.locked()}
+
     def _find_node(self, root, name):
         for child in root.childNodes():
             if child.name() == name:
@@ -239,6 +334,241 @@ class CommandHandler(QObject):
             if found:
                 return found
         return None
+
+    # ── Selection commands ─────────────────────────────────────────────
+
+    def cmd_select_rect(self, args):
+        doc = Krita.instance().activeDocument()
+        if doc is None:
+            return {"error": "No active document"}
+        from krita import Selection
+        x = args.get("x", 0)
+        y = args.get("y", 0)
+        w = args.get("width", doc.width())
+        h = args.get("height", doc.height())
+        sel = Selection()
+        sel.select(x, y, w, h, 255)
+        doc.setSelection(sel)
+        doc.refreshProjection()
+        return {"selection": "rect", "x": x, "y": y, "width": w, "height": h}
+
+    def cmd_select_ellipse(self, args):
+        doc = Krita.instance().activeDocument()
+        if doc is None:
+            return {"error": "No active document"}
+        from krita import Selection
+        x = args.get("x", 0)
+        y = args.get("y", 0)
+        w = args.get("width", doc.width())
+        h = args.get("height", doc.height())
+        sel = Selection()
+        sel.select(x, y, w, h, 255)
+        # Intersect with an elliptical mask using pixel data
+        import math
+        cx = w / 2.0
+        cy = h / 2.0
+        mask = bytearray(w * h)
+        for py in range(h):
+            for px in range(w):
+                dx = (px - cx + 0.5) / cx
+                dy = (py - cy + 0.5) / cy
+                if dx * dx + dy * dy <= 1.0:
+                    mask[py * w + px] = 255
+        sel.setPixelData(QByteArray(bytes(mask)), x, y, w, h)
+        doc.setSelection(sel)
+        doc.refreshProjection()
+        return {"selection": "ellipse", "x": x, "y": y, "width": w, "height": h}
+
+    def cmd_select_all(self, args):
+        doc = Krita.instance().activeDocument()
+        if doc is None:
+            return {"error": "No active document"}
+        from krita import Selection
+        sel = Selection()
+        sel.select(0, 0, doc.width(), doc.height(), 255)
+        doc.setSelection(sel)
+        return {"selection": "all", "width": doc.width(), "height": doc.height()}
+
+    def cmd_deselect(self, args):
+        doc = Krita.instance().activeDocument()
+        if doc is None:
+            return {"error": "No active document"}
+        doc.setSelection(None)
+        doc.refreshProjection()
+        return {"selection": None}
+
+    def cmd_invert_selection(self, args):
+        doc = Krita.instance().activeDocument()
+        if doc is None:
+            return {"error": "No active document"}
+        sel = doc.selection()
+        if sel is None:
+            return {"error": "No active selection"}
+        sel.invert()
+        doc.setSelection(sel)
+        doc.refreshProjection()
+        return {"inverted": True}
+
+    def cmd_get_selection_bounds(self, args):
+        doc = Krita.instance().activeDocument()
+        if doc is None:
+            return {"error": "No active document"}
+        sel = doc.selection()
+        if sel is None:
+            return {"hasSelection": False}
+        return {
+            "hasSelection": True,
+            "x": sel.x(), "y": sel.y(),
+            "width": sel.width(), "height": sel.height(),
+        }
+
+    # ── Filter commands ────────────────────────────────────────────────
+
+    def cmd_list_filters(self, args):
+        app = Krita.instance()
+        filters = app.filters()
+        filter_str = args.get("filter", "").lower()
+        if filter_str:
+            filters = [f for f in filters if filter_str in f.lower()]
+        return {"filters": filters, "total": len(filters)}
+
+    def cmd_apply_filter(self, args):
+        doc = Krita.instance().activeDocument()
+        if doc is None:
+            return {"error": "No active document"}
+        filter_name = args.get("name")
+        if not filter_name:
+            return {"error": "Missing 'name' argument"}
+        app = Krita.instance()
+        f = app.filter(filter_name)
+        if f is None:
+            return {"error": f"Filter not found: {filter_name}"}
+        config = f.configuration()
+        params = args.get("params", {})
+        if config and params:
+            for key, value in params.items():
+                config.setProperty(key, value)
+            f.setConfiguration(config)
+        node = doc.activeNode()
+        if node is None:
+            return {"error": "No active layer"}
+        sel = doc.selection()
+        f.apply(node, 0, 0, doc.width(), doc.height())
+        doc.refreshProjection()
+        return {"filter": filter_name, "applied": True}
+
+    def cmd_get_filter_config(self, args):
+        filter_name = args.get("name")
+        if not filter_name:
+            return {"error": "Missing 'name' argument"}
+        app = Krita.instance()
+        f = app.filter(filter_name)
+        if f is None:
+            return {"error": f"Filter not found: {filter_name}"}
+        config = f.configuration()
+        if config is None:
+            return {"filter": filter_name, "properties": {}}
+        props = {}
+        for prop_name in config.properties():
+            props[prop_name] = str(config.property(prop_name))
+        return {"filter": filter_name, "properties": props}
+
+    # ── Transform commands ─────────────────────────────────────────────
+
+    def cmd_scale_layer(self, args):
+        doc = Krita.instance().activeDocument()
+        if doc is None:
+            return {"error": "No active document"}
+        name = args.get("name")
+        width = args.get("width")
+        height = args.get("height")
+        if not name:
+            return {"error": "Missing 'name' argument"}
+        if width is None or height is None:
+            return {"error": "Missing 'width' or 'height' argument"}
+        node = self._find_node(doc.rootNode(), name)
+        if node is None:
+            return {"error": f"Layer not found: {name}"}
+        node.scaleNode(QPointF(0, 0), int(width), int(height), "Bilinear")
+        doc.refreshProjection()
+        bounds = node.bounds()
+        return {"name": node.name(), "width": bounds.width(), "height": bounds.height()}
+
+    def cmd_rotate_layer(self, args):
+        doc = Krita.instance().activeDocument()
+        if doc is None:
+            return {"error": "No active document"}
+        name = args.get("name")
+        angle = args.get("angle")
+        if not name:
+            return {"error": "Missing 'name' argument"}
+        if angle is None:
+            return {"error": "Missing 'angle' argument (degrees)"}
+        node = self._find_node(doc.rootNode(), name)
+        if node is None:
+            return {"error": f"Layer not found: {name}"}
+        import math
+        radians = math.radians(float(angle))
+        node.rotateNode(radians)
+        doc.refreshProjection()
+        return {"name": node.name(), "angle": angle}
+
+    def cmd_mirror_layer(self, args):
+        """Mirror a layer horizontally or vertically."""
+        doc = Krita.instance().activeDocument()
+        if doc is None:
+            return {"error": "No active document"}
+        name = args.get("name")
+        axis = args.get("axis", "horizontal")
+        if not name:
+            return {"error": "Missing 'name' argument"}
+        node = self._find_node(doc.rootNode(), name)
+        if node is None:
+            return {"error": f"Layer not found: {name}"}
+        # Use Krita action for mirroring
+        doc.setActiveNode(node)
+        app = Krita.instance()
+        if axis == "horizontal":
+            app.action("mirrorNodeX").trigger()
+        else:
+            app.action("mirrorNodeY").trigger()
+        doc.refreshProjection()
+        return {"name": node.name(), "axis": axis}
+
+    def cmd_crop_layer(self, args):
+        doc = Krita.instance().activeDocument()
+        if doc is None:
+            return {"error": "No active document"}
+        name = args.get("name")
+        x = args.get("x", 0)
+        y = args.get("y", 0)
+        w = args.get("width")
+        h = args.get("height")
+        if not name:
+            return {"error": "Missing 'name' argument"}
+        if w is None or h is None:
+            return {"error": "Missing 'width' or 'height' argument"}
+        node = self._find_node(doc.rootNode(), name)
+        if node is None:
+            return {"error": f"Layer not found: {name}"}
+        node.cropNode(x, y, w, h)
+        doc.refreshProjection()
+        return {"name": node.name(), "x": x, "y": y, "width": w, "height": h}
+
+    def cmd_resize_canvas(self, args):
+        """Resize the document canvas with offset control."""
+        doc = Krita.instance().activeDocument()
+        if doc is None:
+            return {"error": "No active document"}
+        x_offset = args.get("xOffset", 0)
+        y_offset = args.get("yOffset", 0)
+        width = args.get("width", doc.width())
+        height = args.get("height", doc.height())
+        doc.resizeImage(x_offset, y_offset, width, height)
+        doc.refreshProjection()
+        return {"width": doc.width(), "height": doc.height()}
+
+    # ── Drawing commands (expanded) ────────────────────────────────────
 
     # Annotation / Drawing commands
 
@@ -340,10 +670,523 @@ class CommandHandler(QObject):
         doc.refreshProjection()
         return {"success": True, "region": {"x": x, "y": y, "width": w, "height": h}}
 
-    # Misc command
+    def cmd_set_background_color(self, args):
+        app = Krita.instance()
+        view = app.activeWindow().activeView()
+        if view is None:
+            return {"error": "No active view"}
+        from krita import ManagedColor
+        doc = app.activeDocument()
+        color = ManagedColor(doc.colorModel(), doc.colorDepth(), doc.colorProfile())
+        r = args.get("r", 255) / 255.0
+        g = args.get("g", 255) / 255.0
+        b = args.get("b", 255) / 255.0
+        a = args.get("a", 255) / 255.0
+        color.setComponents([b, g, r, a])
+        view.setBackGroundColor(color)
+        return {"r": args.get("r", 255), "g": args.get("g", 255), "b": args.get("b", 255), "a": args.get("a", 255)}
+
+    def cmd_get_pixel_data(self, args):
+        """Read pixel data from a rectangular region of the active layer. Returns RGBA."""
+        doc = Krita.instance().activeDocument()
+        if doc is None:
+            return {"error": "No active document"}
+        node = doc.activeNode()
+        if node is None:
+            return {"error": "No active layer"}
+        x = args.get("x", 0)
+        y = args.get("y", 0)
+        w = args.get("width", 1)
+        h = args.get("height", 1)
+        if w * h > 65536:
+            return {"error": "Region too large (max 65536 pixels). Use smaller regions."}
+        raw = node.pixelData(x, y, w, h)
+        data = bytes(raw)
+        # Convert BGRA to RGBA
+        rgba = []
+        for i in range(0, len(data), 4):
+            if i + 3 < len(data):
+                rgba.extend([data[i + 2], data[i + 1], data[i], data[i + 3]])
+        return {"x": x, "y": y, "width": w, "height": h, "pixels": rgba}
+
+    def cmd_paint_stroke(self, args):
+        """Paint a brush stroke as a series of points on the active layer.
+        Points should be a list of [x, y] or [x, y, pressure] arrays."""
+        doc = Krita.instance().activeDocument()
+        if doc is None:
+            return {"error": "No active document"}
+        node = doc.activeNode()
+        if node is None:
+            return {"error": "No active layer"}
+        points = args.get("points", [])
+        if not points:
+            return {"error": "Missing 'points' argument"}
+        from krita import InfoObject
+        stroke_info = InfoObject()
+        stroke_info.setProperty("paintColor", Krita.instance().activeWindow().activeView().foreGroundColor().colorForCanvas(doc))
+        # Build point list
+        stroke_points = []
+        for pt in points:
+            if len(pt) >= 3:
+                stroke_points.append({"x": float(pt[0]), "y": float(pt[1]), "pressure": float(pt[2])})
+            elif len(pt) >= 2:
+                stroke_points.append({"x": float(pt[0]), "y": float(pt[1]), "pressure": 1.0})
+        # Use paintLine for pairs of points
+        if len(stroke_points) >= 2:
+            for i in range(len(stroke_points) - 1):
+                p1 = stroke_points[i]
+                p2 = stroke_points[i + 1]
+                node.paintLine(
+                    QPointF(p1["x"], p1["y"]),
+                    QPointF(p2["x"], p2["y"]),
+                    p1["pressure"],
+                    p2["pressure"],
+                    "default"
+                )
+        elif len(stroke_points) == 1:
+            p = stroke_points[0]
+            node.paintLine(
+                QPointF(p["x"], p["y"]),
+                QPointF(p["x"], p["y"]),
+                p["pressure"],
+                p["pressure"],
+                "default"
+            )
+        doc.refreshProjection()
+        return {"pointCount": len(stroke_points)}
+
+    def cmd_paint_rectangle(self, args):
+        """Draw a filled or outlined rectangle on the active layer."""
+        doc = Krita.instance().activeDocument()
+        if doc is None:
+            return {"error": "No active document"}
+        node = doc.activeNode()
+        if node is None:
+            return {"error": "No active layer"}
+        x = args.get("x", 0)
+        y = args.get("y", 0)
+        w = args.get("width", 100)
+        h = args.get("height", 100)
+        r = args.get("r", 0)
+        g = args.get("g", 0)
+        b = args.get("b", 0)
+        a = args.get("a", 255)
+        fill = args.get("fill", True)
+
+        if fill:
+            pixel = bytes([b, g, r, a])
+            data = pixel * (w * h)
+            node.setPixelData(QByteArray(data), x, y, w, h)
+        else:
+            thickness = args.get("thickness", 1)
+            pixel = bytes([b, g, r, a])
+            # Top edge
+            node.setPixelData(QByteArray(pixel * (w * thickness)), x, y, w, thickness)
+            # Bottom edge
+            node.setPixelData(QByteArray(pixel * (w * thickness)), x, y + h - thickness, w, thickness)
+            # Left edge
+            node.setPixelData(QByteArray(pixel * (thickness * h)), x, y, thickness, h)
+            # Right edge
+            node.setPixelData(QByteArray(pixel * (thickness * h)), x + w - thickness, y, thickness, h)
+        doc.refreshProjection()
+        return {"x": x, "y": y, "width": w, "height": h, "fill": fill}
+
+    # ── Mask commands ──────────────────────────────────────────────────
+
+    def cmd_create_transparency_mask(self, args):
+        """Create a transparency mask on a layer."""
+        doc = Krita.instance().activeDocument()
+        if doc is None:
+            return {"error": "No active document"}
+        layer_name = args.get("layer")
+        mask_name = args.get("name", "Transparency Mask")
+        if not layer_name:
+            return {"error": "Missing 'layer' argument"}
+        node = self._find_node(doc.rootNode(), layer_name)
+        if node is None:
+            return {"error": f"Layer not found: {layer_name}"}
+        mask = doc.createNode(mask_name, "transparencymask")
+        node.addChildNode(mask, None)
+        # Default: fully opaque (white)
+        bounds = node.bounds()
+        if bounds.width() > 0 and bounds.height() > 0:
+            white = bytes([255]) * (bounds.width() * bounds.height())
+            mask.setPixelData(QByteArray(white), bounds.x(), bounds.y(), bounds.width(), bounds.height())
+        doc.refreshProjection()
+        return {"mask": mask.name(), "layer": node.name()}
+
+    def cmd_create_filter_mask(self, args):
+        """Create a filter mask on a layer for non-destructive filtering."""
+        doc = Krita.instance().activeDocument()
+        if doc is None:
+            return {"error": "No active document"}
+        layer_name = args.get("layer")
+        mask_name = args.get("name", "Filter Mask")
+        filter_name = args.get("filter")
+        if not layer_name:
+            return {"error": "Missing 'layer' argument"}
+        if not filter_name:
+            return {"error": "Missing 'filter' argument"}
+        node = self._find_node(doc.rootNode(), layer_name)
+        if node is None:
+            return {"error": f"Layer not found: {layer_name}"}
+        app = Krita.instance()
+        f = app.filter(filter_name)
+        if f is None:
+            return {"error": f"Filter not found: {filter_name}"}
+        params = args.get("params", {})
+        config = f.configuration()
+        if config and params:
+            for key, value in params.items():
+                config.setProperty(key, value)
+            f.setConfiguration(config)
+        mask = doc.createNode(mask_name, "filtermask")
+        sel = doc.createNode("_tmp_sel", "selectionmask")
+        node.addChildNode(mask, None)
+        doc.refreshProjection()
+        return {"mask": mask.name(), "layer": node.name(), "filter": filter_name}
+
+    def cmd_set_mask_data(self, args):
+        """Set pixel data on a mask. Values are grayscale (0=hidden, 255=visible).
+        Expects 'mask' name, 'x', 'y', 'width', 'height', 'data' (flat list of 0-255)."""
+        doc = Krita.instance().activeDocument()
+        if doc is None:
+            return {"error": "No active document"}
+        mask_name = args.get("mask")
+        if not mask_name:
+            return {"error": "Missing 'mask' argument"}
+        mask = self._find_node(doc.rootNode(), mask_name)
+        if mask is None:
+            return {"error": f"Mask not found: {mask_name}"}
+        x = args.get("x", 0)
+        y = args.get("y", 0)
+        w = args.get("width", 1)
+        h = args.get("height", 1)
+        data = args.get("data", [])
+        expected = w * h
+        if len(data) != expected:
+            return {"error": f"Expected {expected} values, got {len(data)}"}
+        mask.setPixelData(QByteArray(bytes(data)), x, y, w, h)
+        doc.refreshProjection()
+        return {"mask": mask_name, "region": {"x": x, "y": y, "width": w, "height": h}}
+
+    def cmd_fill_mask(self, args):
+        """Fill an entire mask with a single value (0=fully hidden, 255=fully visible)."""
+        doc = Krita.instance().activeDocument()
+        if doc is None:
+            return {"error": "No active document"}
+        mask_name = args.get("mask")
+        value = args.get("value", 255)
+        if not mask_name:
+            return {"error": "Missing 'mask' argument"}
+        mask = self._find_node(doc.rootNode(), mask_name)
+        if mask is None:
+            return {"error": f"Mask not found: {mask_name}"}
+        parent = mask.parentNode()
+        if parent is None:
+            return {"error": "Mask has no parent layer"}
+        bounds = parent.bounds()
+        w = max(bounds.width(), doc.width())
+        h = max(bounds.height(), doc.height())
+        data = bytes([int(value)]) * (w * h)
+        mask.setPixelData(QByteArray(data), 0, 0, w, h)
+        doc.refreshProjection()
+        return {"mask": mask_name, "value": value}
+
+    def cmd_toggle_mask(self, args):
+        """Enable or disable a mask."""
+        doc = Krita.instance().activeDocument()
+        if doc is None:
+            return {"error": "No active document"}
+        mask_name = args.get("mask")
+        enabled = args.get("enabled", True)
+        if not mask_name:
+            return {"error": "Missing 'mask' argument"}
+        mask = self._find_node(doc.rootNode(), mask_name)
+        if mask is None:
+            return {"error": f"Mask not found: {mask_name}"}
+        mask.setVisible(enabled)
+        doc.refreshProjection()
+        return {"mask": mask_name, "enabled": mask.visible()}
+
+    def cmd_remove_mask(self, args):
+        """Remove a mask by name."""
+        doc = Krita.instance().activeDocument()
+        if doc is None:
+            return {"error": "No active document"}
+        mask_name = args.get("mask")
+        if not mask_name:
+            return {"error": "Missing 'mask' argument"}
+        mask = self._find_node(doc.rootNode(), mask_name)
+        if mask is None:
+            return {"error": f"Mask not found: {mask_name}"}
+        mask.remove()
+        doc.refreshProjection()
+        return {"removed": mask_name}
+
+    # ── Copy / Paste commands ──────────────────────────────────────────
+
+    def cmd_copy(self, args):
+        """Copy the current selection to clipboard."""
+        app = Krita.instance()
+        doc = app.activeDocument()
+        if doc is None:
+            return {"error": "No active document"}
+        node = doc.activeNode()
+        if node is None:
+            return {"error": "No active layer"}
+        sel = doc.selection()
+        if sel is None or sel.width() == 0:
+            return {"error": "No active selection to copy"}
+        x, y, w, h = sel.x(), sel.y(), sel.width(), sel.height()
+        # Read pixel data from the selection region
+        self._clipboard = {
+            "data": node.pixelData(x, y, w, h),
+            "x": x, "y": y, "width": w, "height": h,
+        }
+        return {"copied": True, "region": {"x": x, "y": y, "width": w, "height": h}}
+
+    def cmd_cut(self, args):
+        """Cut the current selection (copy + clear)."""
+        copy_result = self.cmd_copy(args)
+        if "error" in copy_result:
+            return copy_result
+        clear_result = self.cmd_clear(args)
+        return {"cut": True, "region": copy_result.get("region")}
+
+    def cmd_paste_as_layer(self, args):
+        """Paste clipboard content as a new layer."""
+        doc = Krita.instance().activeDocument()
+        if doc is None:
+            return {"error": "No active document"}
+        if not hasattr(self, '_clipboard') or self._clipboard is None:
+            return {"error": "Nothing in clipboard. Use copy or cut first."}
+        cb = self._clipboard
+        layer_name = args.get("name", "Pasted Layer")
+        layer = doc.createNode(layer_name, "paintlayer")
+        doc.rootNode().addChildNode(layer, None)
+        layer.setPixelData(cb["data"], cb["x"], cb["y"], cb["width"], cb["height"])
+        doc.refreshProjection()
+        return {"layer": layer.name(), "region": {"x": cb["x"], "y": cb["y"], "width": cb["width"], "height": cb["height"]}}
+
+    # ── Group layer commands ───────────────────────────────────────────
+
+    def cmd_create_group(self, args):
+        """Create a group layer."""
+        doc = Krita.instance().activeDocument()
+        if doc is None:
+            return {"error": "No active document"}
+        name = args.get("name", "Group")
+        group = doc.createNode(name, "grouplayer")
+        doc.rootNode().addChildNode(group, None)
+        doc.refreshProjection()
+        return {"name": group.name(), "type": group.type()}
+
+    def cmd_move_to_group(self, args):
+        """Move a layer into a group layer."""
+        doc = Krita.instance().activeDocument()
+        if doc is None:
+            return {"error": "No active document"}
+        layer_name = args.get("layer")
+        group_name = args.get("group")
+        if not layer_name or not group_name:
+            return {"error": "Missing 'layer' or 'group' argument"}
+        layer = self._find_node(doc.rootNode(), layer_name)
+        group = self._find_node(doc.rootNode(), group_name)
+        if layer is None:
+            return {"error": f"Layer not found: {layer_name}"}
+        if group is None:
+            return {"error": f"Group not found: {group_name}"}
+        if group.type() != "grouplayer":
+            return {"error": f"'{group_name}' is not a group layer"}
+        layer.parentNode().removeChildNode(layer)
+        group.addChildNode(layer, None)
+        doc.refreshProjection()
+        return {"layer": layer.name(), "group": group.name()}
+
+    # ── Utility commands ───────────────────────────────────────────────
+
+    def cmd_sample_color(self, args):
+        """Read the color at a specific pixel coordinate on the active layer. Returns RGBA."""
+        doc = Krita.instance().activeDocument()
+        if doc is None:
+            return {"error": "No active document"}
+        node = doc.activeNode()
+        if node is None:
+            return {"error": "No active layer"}
+        x = args.get("x", 0)
+        y = args.get("y", 0)
+        raw = node.pixelData(x, y, 1, 1)
+        data = bytes(raw)
+        if len(data) >= 4:
+            return {"x": x, "y": y, "r": data[2], "g": data[1], "b": data[0], "a": data[3]}
+        return {"error": "Could not read pixel data"}
+
+    def cmd_list_blend_modes(self, args):
+        """List all available blending modes."""
+        modes = [
+            "normal", "dissolve",
+            "darken", "multiply", "burn", "linear_burn", "darker_color",
+            "lighten", "screen", "dodge", "linear_dodge", "lighter_color",
+            "overlay", "soft_light", "hard_light", "vivid_light", "linear_light", "pin_light", "hard_mix",
+            "difference", "exclusion", "subtract", "divide",
+            "hue", "saturation", "color", "luminosity",
+            "grain_merge", "grain_extract",
+        ]
+        filter_str = args.get("filter", "").lower()
+        if filter_str:
+            modes = [m for m in modes if filter_str in m.lower()]
+        return {"blendModes": modes, "total": len(modes)}
+
+    def cmd_crop_document(self, args):
+        """Crop the document to a specified rectangle."""
+        doc = Krita.instance().activeDocument()
+        if doc is None:
+            return {"error": "No active document"}
+        x = args.get("x", 0)
+        y = args.get("y", 0)
+        w = args.get("width")
+        h = args.get("height")
+        if w is None or h is None:
+            return {"error": "Missing 'width' or 'height' argument"}
+        doc.cropImage(x, y, w, h)
+        doc.refreshProjection()
+        return {"width": doc.width(), "height": doc.height()}
+
+    def cmd_get_active_layer_info(self, args):
+        """Get info about the currently active layer."""
+        doc = Krita.instance().activeDocument()
+        if doc is None:
+            return {"error": "No active document"}
+        node = doc.activeNode()
+        if node is None:
+            return {"error": "No active layer"}
+        bounds = node.bounds()
+        info = {
+            "name": node.name(),
+            "type": node.type(),
+            "visible": node.visible(),
+            "opacity": node.opacity(),
+            "locked": node.locked(),
+            "blendMode": node.blendingMode(),
+            "bounds": {"x": bounds.x(), "y": bounds.y(), "width": bounds.width(), "height": bounds.height()},
+        }
+        children = node.childNodes()
+        if children:
+            info["children"] = [{"name": c.name(), "type": c.type(), "visible": c.visible()} for c in children]
+        return info
+
+    def cmd_merge_visible(self, args):
+        """Merge all visible layers."""
+        doc = Krita.instance().activeDocument()
+        if doc is None:
+            return {"error": "No active document"}
+        doc.flattenImage()
+        doc.refreshProjection()
+        return {"success": True}
+
+    def cmd_import_layer(self, args):
+        """Import an image file as a new layer."""
+        doc = Krita.instance().activeDocument()
+        if doc is None:
+            return {"error": "No active document"}
+        path = args.get("path")
+        if not path:
+            return {"error": "Missing 'path' argument"}
+        name = args.get("name", "Imported Layer")
+        # Open the file as a separate document, copy its data
+        app = Krita.instance()
+        src = app.openDocument(path)
+        if src is None:
+            return {"error": f"Failed to open: {path}"}
+        src_layer = src.rootNode().childNodes()[0] if src.rootNode().childNodes() else None
+        if src_layer is None:
+            src.close()
+            return {"error": "Source document has no layers"}
+        new_layer = doc.createNode(name, "paintlayer")
+        doc.rootNode().addChildNode(new_layer, None)
+        # Copy pixel data
+        w, h = src.width(), src.height()
+        pixel_data = src_layer.pixelData(0, 0, w, h)
+        new_layer.setPixelData(pixel_data, 0, 0, w, h)
+        src.close()
+        doc.refreshProjection()
+        return {"layer": new_layer.name(), "width": w, "height": h}
+
+    # ── Edit commands ──────────────────────────────────────────────────
+
+    def cmd_clear(self, args):
+        """Clear (delete) the content within the current selection, or the entire layer if no selection.
+        Sets pixels to fully transparent."""
+        doc = Krita.instance().activeDocument()
+        if doc is None:
+            return {"error": "No active document"}
+        node = doc.activeNode()
+        if node is None:
+            return {"error": "No active layer"}
+        sel = doc.selection()
+        if sel and sel.width() > 0 and sel.height() > 0:
+            x, y, w, h = sel.x(), sel.y(), sel.width(), sel.height()
+        else:
+            x, y, w, h = 0, 0, doc.width(), doc.height()
+        transparent = bytes([0, 0, 0, 0]) * (w * h)
+        node.setPixelData(QByteArray(transparent), x, y, w, h)
+        doc.refreshProjection()
+        return {"cleared": True, "region": {"x": x, "y": y, "width": w, "height": h}}
+
+    def cmd_fill_selection(self, args):
+        """Fill the current selection (or entire layer) with a specified color."""
+        doc = Krita.instance().activeDocument()
+        if doc is None:
+            return {"error": "No active document"}
+        node = doc.activeNode()
+        if node is None:
+            return {"error": "No active layer"}
+        r = args.get("r", 0)
+        g = args.get("g", 0)
+        b = args.get("b", 0)
+        a = args.get("a", 255)
+        sel = doc.selection()
+        if sel and sel.width() > 0 and sel.height() > 0:
+            x, y, w, h = sel.x(), sel.y(), sel.width(), sel.height()
+        else:
+            x, y, w, h = 0, 0, doc.width(), doc.height()
+        pixel = bytes([b, g, r, a])
+        node.setPixelData(QByteArray(pixel * (w * h)), x, y, w, h)
+        doc.refreshProjection()
+        return {"filled": True, "color": {"r": r, "g": g, "b": b, "a": a}, "region": {"x": x, "y": y, "width": w, "height": h}}
+
+    # ── Undo / Redo ────────────────────────────────────────────────────
+
+    def cmd_undo(self, args):
+        app = Krita.instance()
+        app.action("edit_undo").trigger()
+        return {"undone": True}
+
+    def cmd_redo(self, args):
+        app = Krita.instance()
+        app.action("edit_redo").trigger()
+        return {"redone": True}
+
+    # ── Misc commands ──────────────────────────────────────────────────
 
     def cmd_ping(self, args):
         return {"pong": True, "version": Krita.instance().version()}
+
+    def cmd_list_actions(self, args):
+        """List all available Krita action names, optionally filtered."""
+        app = Krita.instance()
+        window = app.activeWindow()
+        if window is None:
+            return {"error": "No active window"}
+        from PyQt5.QtWidgets import QAction
+        qwin = window.qwindow()
+        all_actions = [a.objectName() for a in qwin.findChildren(QAction) if a.objectName()]
+        filter_str = args.get("filter", "").lower()
+        if filter_str:
+            all_actions = [a for a in all_actions if filter_str in a.lower()]
+        all_actions.sort()
+        return {"actions": all_actions, "total": len(all_actions)}
 
     def cmd_list_documents(self, args):
         app = Krita.instance()

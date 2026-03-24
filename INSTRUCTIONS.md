@@ -196,9 +196,9 @@ Error responses include an `"error"` key in the result:
 {"result": {"error": "No active document"}}
 ```
 
-## Available Commands / MCP Tools
+## Available Commands / MCP Tools (69 total)
 
-### Document operations
+### Document operations (11)
 | Command | Args | Description |
 |---------|------|-------------|
 | `ping` | — | Connection check, returns Krita version |
@@ -208,30 +208,104 @@ Error responses include an `"error"` key in the result:
 | `save_document` | `path` (optional) | Save or Save As |
 | `export_document` | `path` | Export to PNG/JPEG/etc |
 | `close_document` | — | Close active document |
-| `resize_document` | `width`, `height` | Resize canvas |
+| `resize_document` | `width`, `height` | Resize image dimensions |
+| `resize_canvas` | `width`, `height`, `xOffset`, `yOffset` | Resize canvas with offset control |
+| `crop_document` | `x`, `y`, `width`, `height` | Crop document to rectangle |
 | `list_documents` | — | List all open documents |
 | `set_active_document` | `name` or `fileName` | Switch active document |
 
-### Layer operations
+### Layer operations (17)
 | Command | Args | Description |
 |---------|------|-------------|
 | `list_layers` | — | List all layers with properties |
 | `add_layer` | `name`, `type` | Add layer (types: `paintlayer`, `grouplayer`, `filterlayer`, `filllayer`) |
 | `remove_layer` | `name` | Remove layer by name |
 | `set_active_layer` | `name` | Set selected layer |
+| `get_active_layer_info` | — | Get detailed info about the active layer |
 | `set_layer_visibility` | `name`, `visible` | Show/hide layer |
 | `set_layer_opacity` | `name`, `opacity` (0-255) | Set layer opacity |
 | `duplicate_layer` | `name` | Duplicate a layer |
+| `rename_layer` | `name`, `newName` | Rename a layer |
+| `reorder_layer` | `name`, `index` | Move layer in stack (0 = bottom) |
+| `merge_down` | `name` | Merge layer with the one below it |
+| `merge_visible` | — | Merge all visible layers |
+| `flatten_image` | — | Flatten all layers into one |
+| `set_layer_blend_mode` | `name`, `blendMode` | Set blending mode |
+| `list_blend_modes` | `filter` (optional) | List all available blend modes |
+| `set_layer_locked` | `name`, `locked` | Lock or unlock a layer |
+| `import_layer` | `path`, `name` | Import an image file as a new layer |
 
-### Drawing / color operations
+### Group operations (2)
+| Command | Args | Description |
+|---------|------|-------------|
+| `create_group` | `name` | Create a group layer |
+| `move_to_group` | `layer`, `group` | Move a layer into a group |
+
+### Mask operations (6)
+| Command | Args | Description |
+|---------|------|-------------|
+| `create_transparency_mask` | `layer`, `name` | Create a transparency mask (starts fully opaque) |
+| `create_filter_mask` | `layer`, `filter`, `name`, `params` | Create a non-destructive filter mask |
+| `set_mask_data` | `mask`, `x`, `y`, `width`, `height`, `data` | Set grayscale mask data (0=hidden, 255=visible) |
+| `fill_mask` | `mask`, `value` | Fill entire mask with a value (0-255) |
+| `toggle_mask` | `mask`, `enabled` | Enable or disable a mask |
+| `remove_mask` | `mask` | Remove a mask |
+
+### Selection operations (6)
+| Command | Args | Description |
+|---------|------|-------------|
+| `select_rect` | `x`, `y`, `width`, `height` | Create rectangular selection |
+| `select_ellipse` | `x`, `y`, `width`, `height` | Create elliptical selection |
+| `select_all` | — | Select entire canvas |
+| `deselect` | — | Clear selection |
+| `invert_selection` | — | Invert current selection |
+| `get_selection_bounds` | — | Get bounding box of current selection |
+
+### Filter operations (3)
+| Command | Args | Description |
+|---------|------|-------------|
+| `list_filters` | `filter` (optional) | List available Krita filters |
+| `apply_filter` | `name`, `params` (optional dict) | Apply a filter to the active layer |
+| `get_filter_config` | `name` | Get configurable parameters for a filter |
+
+### Transform operations (4)
+| Command | Args | Description |
+|---------|------|-------------|
+| `scale_layer` | `name`, `width`, `height` | Scale layer to new dimensions |
+| `rotate_layer` | `name`, `angle` | Rotate layer (degrees, positive = clockwise) |
+| `mirror_layer` | `name`, `axis` | Mirror layer ("horizontal" or "vertical") |
+| `crop_layer` | `name`, `x`, `y`, `width`, `height` | Crop layer to rectangle |
+
+### Drawing / color operations (12)
 | Command | Args | Description |
 |---------|------|-------------|
 | `set_foreground_color` | `r`, `g`, `b`, `a` (0-255) | Set paint color |
+| `set_background_color` | `r`, `g`, `b`, `a` (0-255) | Set background color |
+| `sample_color` | `x`, `y` | Read RGBA color at a pixel coordinate |
 | `set_brush_preset` | `name` | Set brush by exact preset name |
 | `list_brush_presets` | `filter`, `limit` | List available brush presets |
 | `set_brush_size` | `size` | Set brush diameter in pixels |
 | `fill_layer` | `r`, `g`, `b`, `a` (0-255) | Fill active layer with solid color |
+| `fill_selection` | `r`, `g`, `b`, `a` (0-255) | Fill current selection with a color |
 | `set_pixel_data` | `x`, `y`, `width`, `height`, `pixels` | Set raw RGBA pixel data on active layer |
+| `get_pixel_data` | `x`, `y`, `width`, `height` | Read RGBA pixel data from active layer (max 65536 px) |
+| `paint_stroke` | `points` (list of [x,y] or [x,y,pressure]) | Paint a brush stroke on the active layer |
+| `paint_rectangle` | `x`, `y`, `width`, `height`, `r`, `g`, `b`, `a`, `fill`, `thickness` | Draw a filled or outlined rectangle |
+
+### Edit operations (6)
+| Command | Args | Description |
+|---------|------|-------------|
+| `copy` | — | Copy current selection to internal clipboard |
+| `cut` | — | Cut current selection (copy + clear) |
+| `paste_as_layer` | `name` | Paste clipboard as a new layer |
+| `clear` | — | Delete content in selection (or whole layer) |
+| `undo` | — | Undo last action |
+| `redo` | — | Redo last undone action |
+
+### Debug (2)
+| Command | Args | Description |
+|---------|------|-------------|
+| `list_actions` | `filter` | List all Krita action names (for debugging) |
 
 ## Key Development Notes
 
