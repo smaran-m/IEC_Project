@@ -773,23 +773,433 @@ class CommandHandler(QObject):
         a = args.get("a", 255)
         fill = args.get("fill", True)
 
+        from krita import ManagedColor
+        color = ManagedColor(doc.colorModel(), doc.colorDepth(), doc.colorProfile())
+        color.setComponents([b / 255.0, g / 255.0, r / 255.0, a / 255.0])
+        Krita.instance().activeWindow().activeView().setForeGroundColor(color)
+
         if fill:
             pixel = bytes([b, g, r, a])
-            data = pixel * (w * h)
-            node.setPixelData(QByteArray(data), x, y, w, h)
+            node.setPixelData(QByteArray(pixel * (w * h)), x, y, w, h)
         else:
-            thickness = args.get("thickness", 1)
-            pixel = bytes([b, g, r, a])
-            # Top edge
-            node.setPixelData(QByteArray(pixel * (w * thickness)), x, y, w, thickness)
-            # Bottom edge
-            node.setPixelData(QByteArray(pixel * (w * thickness)), x, y + h - thickness, w, thickness)
-            # Left edge
-            node.setPixelData(QByteArray(pixel * (thickness * h)), x, y, thickness, h)
-            # Right edge
-            node.setPixelData(QByteArray(pixel * (thickness * h)), x + w - thickness, y, thickness, h)
+            node.paintRectangle(QPointF(x, y), QPointF(x + w, y + h), 0.0, False, {})
         doc.refreshProjection()
         return {"x": x, "y": y, "width": w, "height": h, "fill": fill}
+
+    # ── Batch helpers ─────────────────────────────────────────────────
+
+    def cmd_draw_gradient(self, args):
+        """Fill a rectangular region with a linear or radial gradient between two colors.
+        Avoids per-pixel MCP calls by computing the entire gradient server-side.
+
+        Args: x, y, width, height, r1/g1/b1/a1 (start color), r2/g2/b2/a2 (end color),
+              mode ('linear' or 'radial'), angle (degrees, for linear, default 0 = left→right)
+        """
+        import math
+        doc = Krita.instance().activeDocument()
+        if doc is None:
+            return {"error": "No active document"}
+        node = doc.activeNode()
+        if node is None:
+            return {"error": "No active layer"}
+
+        x = args.get("x", 0)
+        y = args.get("y", 0)
+        w = args.get("width") or doc.width()
+        h = args.get("height") or doc.height()
+        r1, g1, b1, a1 = args.get("r1", 0), args.get("g1", 0), args.get("b1", 0), args.get("a1", 255)
+        r2, g2, b2, a2 = args.get("r2", 255), args.get("g2", 255), args.get("b2", 255), args.get("a2", 255)
+        mode = args.get("mode", "linear")
+        angle = math.radians(args.get("angle", 0))
+
+        data = bytearray(w * h * 4)
+        for py in range(h):
+            for px in range(w):
+                if mode == "radial":
+                    cx, cy = w / 2.0, h / 2.0
+                    dist = math.sqrt(((px - cx) / max(cx, 1)) ** 2 + ((py - cy) / max(cy, 1)) ** 2)
+                    t = max(0.0, min(1.0, dist))
+                else:
+                    # Project pixel onto gradient direction vector
+                    dx = math.cos(angle)
+                    dy = math.sin(angle)
+                    # Normalise: dot product of (px/w, py/h) with direction
+                    t = max(0.0, min(1.0, (px / max(w - 1, 1)) * dx + (py / max(h - 1, 1)) * dy))
+
+                idx = (py * w + px) * 4
+                data[idx]     = int(b1 + (b2 - b1) * t)  # B
+                data[idx + 1] = int(g1 + (g2 - g1) * t)  # G
+                data[idx + 2] = int(r1 + (r2 - r1) * t)  # R
+                data[idx + 3] = int(a1 + (a2 - a1) * t)  # A
+
+        node.setPixelData(QByteArray(bytes(data)), x, y, w, h)
+        doc.refreshProjection()
+        return {"gradient": mode, "x": x, "y": y, "width": w, "height": h}
+
+    def cmd_draw_ellipse_filled(self, args):
+        """Draw a filled ellipse computed server-side via pixel data (single MCP call).
+
+        Args: x, y (top-left of bounding box), width, height, r/g/b/a (fill color)
+        """
+        doc = Krita.instance().activeDocument()
+        if doc is None:
+            return {"error": "No active document"}
+        node = doc.activeNode()
+        if node is None:
+            return {"error": "No active layer"}
+
+        x = args.get("x", 0)
+        y = args.get("y", 0)
+        w = args.get("width", 100)
+        h = args.get("height", 100)
+        ri = args.get("r", 0)
+        gi = args.get("g", 0)
+        bi = args.get("b", 0)
+        ai = args.get("a", 255)
+
+        existing = node.pixelData(x, y, w, h)
+        data = bytearray(existing)
+        cx, cy = w / 2.0, h / 2.0
+
+        for py in range(h):
+            for px in range(w):
+                dx = (px - cx + 0.5) / cx
+                dy = (py - cy + 0.5) / cy
+                if dx * dx + dy * dy <= 1.0:
+                    i = (py * w + px) * 4
+                    data[i], data[i+1], data[i+2], data[i+3] = bi, gi, ri, ai
+
+        node.setPixelData(QByteArray(bytes(data)), x, y, w, h)
+        doc.refreshProjection()
+        return {"ellipse": True, "x": x, "y": y, "width": w, "height": h}
+
+    def cmd_draw_polygon_filled(self, args):
+        """Draw a filled polygon computed server-side via scan-line fill (single MCP call).
+
+        Args: points (list of [x,y] pairs), r/g/b/a (fill color)
+        """
+        doc = Krita.instance().activeDocument()
+        if doc is None:
+            return {"error": "No active document"}
+        node = doc.activeNode()
+        if node is None:
+            return {"error": "No active layer"}
+
+        points = args.get("points", [])
+        if len(points) < 3:
+            return {"error": "Need at least 3 points"}
+        ri = args.get("r", 0)
+        gi = args.get("g", 0)
+        bi = args.get("b", 0)
+        ai = args.get("a", 255)
+
+        doc_w, doc_h = doc.width(), doc.height()
+        min_x = max(0, int(min(p[0] for p in points)))
+        max_x = min(doc_w - 1, int(max(p[0] for p in points)))
+        min_y = max(0, int(min(p[1] for p in points)))
+        max_y = min(doc_h - 1, int(max(p[1] for p in points)))
+        w, h = max_x - min_x + 1, max_y - min_y + 1
+
+        existing = node.pixelData(min_x, min_y, w, h)
+        data = bytearray(existing)
+        n = len(points)
+
+        for py in range(h):
+            scan_y = min_y + py + 0.5
+            xs = []
+            for k in range(n):
+                x1, y1 = points[k]
+                x2, y2 = points[(k + 1) % n]
+                if (y1 <= scan_y < y2) or (y2 <= scan_y < y1):
+                    t = (scan_y - y1) / (y2 - y1)
+                    xs.append(x1 + t * (x2 - x1))
+            xs.sort()
+            for k in range(0, len(xs) - 1, 2):
+                lx = max(0, int(xs[k]) - min_x)
+                rx = min(w - 1, int(xs[k + 1]) - min_x)
+                for px in range(lx, rx + 1):
+                    i = (py * w + px) * 4
+                    data[i], data[i+1], data[i+2], data[i+3] = bi, gi, ri, ai
+
+        node.setPixelData(QByteArray(bytes(data)), min_x, min_y, w, h)
+        doc.refreshProjection()
+        return {"polygon": True, "pointCount": len(points)}
+
+    def cmd_flood_fill(self, args):
+        """Bucket-fill a connected region of similar color at a seed point.
+        Avoids per-pixel MCP calls by performing the entire flood fill server-side.
+
+        Args: x, y (seed point), r/g/b/a (fill color), tolerance (0-255, default 15)
+        """
+        doc = Krita.instance().activeDocument()
+        if doc is None:
+            return {"error": "No active document"}
+        node = doc.activeNode()
+        if node is None:
+            return {"error": "No active layer"}
+
+        seed_x = args.get("x", 0)
+        seed_y = args.get("y", 0)
+        fill_r = args.get("r", 0)
+        fill_g = args.get("g", 0)
+        fill_b = args.get("b", 0)
+        fill_a = args.get("a", 255)
+        tolerance = args.get("tolerance", 15)
+
+        dw, dh = doc.width(), doc.height()
+        raw = node.pixelData(0, 0, dw, dh)
+        if raw is None:
+            return {"error": "Could not read pixel data"}
+        pixels = bytearray(raw)
+
+        def idx(px, py): return (py * dw + px) * 4
+        si = idx(seed_x, seed_y)
+        target_b, target_g, target_r, target_a = pixels[si], pixels[si+1], pixels[si+2], pixels[si+3]
+
+        # Don't fill if seed is already the fill color
+        if (target_b, target_g, target_r, target_a) == (fill_b, fill_g, fill_r, fill_a):
+            return {"filled": 0, "message": "Seed pixel already matches fill color"}
+
+        def matches(px, py):
+            i = idx(px, py)
+            return (abs(pixels[i] - target_b) <= tolerance and
+                    abs(pixels[i+1] - target_g) <= tolerance and
+                    abs(pixels[i+2] - target_r) <= tolerance and
+                    abs(pixels[i+3] - target_a) <= tolerance)
+
+        # Iterative BFS flood fill
+        visited = set()
+        queue = [(seed_x, seed_y)]
+        filled = 0
+        while queue:
+            cx, cy = queue.pop()
+            if (cx, cy) in visited or not (0 <= cx < dw and 0 <= cy < dh):
+                continue
+            if not matches(cx, cy):
+                continue
+            visited.add((cx, cy))
+            i = idx(cx, cy)
+            pixels[i]   = fill_b
+            pixels[i+1] = fill_g
+            pixels[i+2] = fill_r
+            pixels[i+3] = fill_a
+            filled += 1
+            queue.extend([(cx+1, cy), (cx-1, cy), (cx, cy+1), (cx, cy-1)])
+
+        node.setPixelData(QByteArray(bytes(pixels)), 0, 0, dw, dh)
+        doc.refreshProjection()
+        return {"filled": filled, "seedX": seed_x, "seedY": seed_y}
+
+    def cmd_adjust_colors(self, args):
+        """Apply brightness, contrast, and/or hue-shift adjustments to a region server-side.
+        Avoids iterative per-pixel MCP calls by processing the entire region in one command.
+
+        Args: x, y, width, height (optional, defaults to full layer),
+              brightness (-255 to 255), contrast (-255 to 255), hue_shift (0-360)
+        """
+        import colorsys
+        doc = Krita.instance().activeDocument()
+        if doc is None:
+            return {"error": "No active document"}
+        node = doc.activeNode()
+        if node is None:
+            return {"error": "No active layer"}
+
+        x = args.get("x", 0)
+        y = args.get("y", 0)
+        w = args.get("width") or (doc.width() - x)
+        h = args.get("height") or (doc.height() - y)
+        brightness = args.get("brightness", 0)
+        contrast = args.get("contrast", 0)
+        hue_shift = args.get("hue_shift", 0) / 360.0
+
+        raw = node.pixelData(x, y, w, h)
+        if raw is None:
+            return {"error": "Could not read pixel data"}
+        pixels = bytearray(raw)
+
+        # Contrast factor
+        factor = (259 * (contrast + 255)) / (255 * (259 - contrast)) if contrast != 0 else 1.0
+
+        for i in range(0, len(pixels), 4):
+            b, g, r, a = pixels[i], pixels[i+1], pixels[i+2], pixels[i+3]
+
+            # Brightness
+            r = max(0, min(255, r + brightness))
+            g = max(0, min(255, g + brightness))
+            b = max(0, min(255, b + brightness))
+
+            # Contrast
+            if contrast != 0:
+                r = max(0, min(255, int(factor * (r - 128) + 128)))
+                g = max(0, min(255, int(factor * (g - 128) + 128)))
+                b = max(0, min(255, int(factor * (b - 128) + 128)))
+
+            # Hue shift
+            if hue_shift != 0:
+                h_val, s, v = colorsys.rgb_to_hsv(r/255, g/255, b/255)
+                h_val = (h_val + hue_shift) % 1.0
+                r2, g2, b2 = colorsys.hsv_to_rgb(h_val, s, v)
+                r, g, b = int(r2*255), int(g2*255), int(b2*255)
+
+            pixels[i], pixels[i+1], pixels[i+2] = b, g, r
+
+        node.setPixelData(QByteArray(bytes(pixels)), x, y, w, h)
+        doc.refreshProjection()
+        return {"adjusted": True, "region": {"x": x, "y": y, "width": w, "height": h}}
+
+    # ── Compound / convenience commands ───────────────────────────────
+    # Each folds multiple common MCP round-trips into a single call.
+
+    def cmd_clear_rect(self, args):
+        """Clear (make transparent) a rectangular region on the active layer.
+        Replaces the 3-call pattern: select_rect → clear → deselect."""
+        doc = Krita.instance().activeDocument()
+        if doc is None:
+            return {"error": "No active document"}
+        node = doc.activeNode()
+        if node is None:
+            return {"error": "No active layer"}
+        x = args.get("x", 0)
+        y = args.get("y", 0)
+        w = args.get("width")
+        h = args.get("height")
+        if w is None or h is None:
+            return {"error": "Missing 'width' or 'height'"}
+        transparent = bytes([0, 0, 0, 0]) * (w * h)
+        node.setPixelData(QByteArray(transparent), x, y, w, h)
+        doc.refreshProjection()
+        return {"cleared": True, "region": {"x": x, "y": y, "width": w, "height": h}}
+
+    def cmd_add_filled_layer(self, args):
+        """Create a new layer and fill it with a solid color in one call.
+        Replaces the 3-call pattern: add_layer → set_active_layer → fill_layer."""
+        doc = Krita.instance().activeDocument()
+        if doc is None:
+            return {"error": "No active document"}
+        name = args.get("name", "New Layer")
+        r = args.get("r", 0)
+        g = args.get("g", 0)
+        b = args.get("b", 0)
+        a = args.get("a", 255)
+        layer = doc.createNode(name, "paintlayer")
+        doc.rootNode().addChildNode(layer, None)
+        w, h = doc.width(), doc.height()
+        pixel = bytes([b, g, r, a])
+        layer.setPixelData(QByteArray(pixel * (w * h)), 0, 0, w, h)
+        doc.setActiveNode(layer)
+        doc.refreshProjection()
+        return {"name": layer.name(), "type": layer.type(), "color": {"r": r, "g": g, "b": b, "a": a}}
+
+    def cmd_apply_filter_to_layer(self, args):
+        """Apply a filter to a named layer without needing to set it active first.
+        Replaces the 2-call pattern: set_active_layer → apply_filter."""
+        doc = Krita.instance().activeDocument()
+        if doc is None:
+            return {"error": "No active document"}
+        layer_name = args.get("layer")
+        filter_name = args.get("filter")
+        if not layer_name:
+            return {"error": "Missing 'layer' argument"}
+        if not filter_name:
+            return {"error": "Missing 'filter' argument"}
+        node = self._find_node(doc.rootNode(), layer_name)
+        if node is None:
+            return {"error": f"Layer not found: {layer_name}"}
+        app = Krita.instance()
+        f = app.filter(filter_name)
+        if f is None:
+            return {"error": f"Filter not found: {filter_name}"}
+        config = f.configuration()
+        params = args.get("params", {})
+        if config and params:
+            for key, value in params.items():
+                config.setProperty(key, value)
+            f.setConfiguration(config)
+        f.apply(node, 0, 0, doc.width(), doc.height())
+        doc.refreshProjection()
+        return {"filter": filter_name, "layer": layer_name, "applied": True}
+
+    def cmd_paint_stroke_colored(self, args):
+        """Set color + brush size + brush preset and paint a stroke in one call.
+        Replaces the 4-call pattern: set_foreground_color → set_brush_preset →
+        set_brush_size → paint_stroke."""
+        from krita import ManagedColor
+        app = Krita.instance()
+        doc = app.activeDocument()
+        if doc is None:
+            return {"error": "No active document"}
+        node = doc.activeNode()
+        if node is None:
+            return {"error": "No active layer"}
+        view = app.activeWindow().activeView()
+
+        r = args.get("r", 0) / 255.0
+        g = args.get("g", 0) / 255.0
+        b = args.get("b", 0) / 255.0
+        a = args.get("a", 255) / 255.0
+        color = ManagedColor(doc.colorModel(), doc.colorDepth(), doc.colorProfile())
+        color.setComponents([b, g, r, a])
+        view.setForeGroundColor(color)
+
+        size = args.get("size")
+        if size is not None:
+            view.setBrushSize(float(size))
+
+        preset_name = args.get("preset")
+        if preset_name:
+            presets = app.resources("preset")
+            if preset_name in presets:
+                view.setCurrentBrushPreset(presets[preset_name])
+
+        points = args.get("points", [])
+        if not points:
+            return {"error": "Missing 'points' argument"}
+        stroke_points = []
+        for pt in points:
+            stroke_points.append({
+                "x": float(pt[0]), "y": float(pt[1]),
+                "pressure": float(pt[2]) if len(pt) >= 3 else 1.0
+            })
+        for i in range(len(stroke_points) - 1):
+            p1, p2 = stroke_points[i], stroke_points[i + 1]
+            node.paintLine(QPointF(p1["x"], p1["y"]), QPointF(p2["x"], p2["y"]),
+                           p1["pressure"], p2["pressure"], "default")
+        if len(stroke_points) == 1:
+            p = stroke_points[0]
+            node.paintLine(QPointF(p["x"], p["y"]), QPointF(p["x"], p["y"]),
+                           p["pressure"], p["pressure"], "default")
+        doc.refreshProjection()
+        return {"pointCount": len(stroke_points), "color": {"r": args.get("r",0), "g": args.get("g",0), "b": args.get("b",0)}}
+
+    def cmd_export_flat(self, args):
+        """Flatten the document and export to a file in one call.
+        Replaces the 2-call pattern: flatten_image → export_document."""
+        doc = Krita.instance().activeDocument()
+        if doc is None:
+            return {"error": "No active document"}
+        path = args.get("path")
+        if not path:
+            return {"error": "Missing 'path' argument"}
+        doc.flattenImage()
+        doc.waitForDone()
+        result = doc.exportImage(path, {})
+        return {"success": result, "path": path, "flattened": True}
+
+    def cmd_scale_document(self, args):
+        """Scale the document by a multiplier instead of absolute dimensions.
+        Replaces the 3-call pattern: get_active_document_info → compute → resize_document."""
+        doc = Krita.instance().activeDocument()
+        if doc is None:
+            return {"error": "No active document"}
+        factor = args.get("factor")
+        if factor is None:
+            return {"error": "Missing 'factor' argument (e.g. 0.5 for half size, 2.0 for double)"}
+        new_w = max(1, int(doc.width() * factor))
+        new_h = max(1, int(doc.height() * factor))
+        doc.scaleImage(new_w, new_h, doc.resolution(), doc.resolution(), "Bilinear")
+        doc.refreshProjection()
+        return {"width": doc.width(), "height": doc.height(), "factor": factor}
 
     # ── Mask commands ──────────────────────────────────────────────────
 

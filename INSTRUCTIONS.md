@@ -196,7 +196,7 @@ Error responses include an `"error"` key in the result:
 {"result": {"error": "No active document"}}
 ```
 
-## Available Commands / MCP Tools (69 total)
+## Available Commands / MCP Tools (80 total)
 
 ### Document operations (11)
 | Command | Args | Description |
@@ -290,7 +290,7 @@ Error responses include an `"error"` key in the result:
 | `set_pixel_data` | `x`, `y`, `width`, `height`, `pixels` | Set raw RGBA pixel data on active layer |
 | `get_pixel_data` | `x`, `y`, `width`, `height` | Read RGBA pixel data from active layer (max 65536 px) |
 | `paint_stroke` | `points` (list of [x,y] or [x,y,pressure]) | Paint a brush stroke on the active layer |
-| `paint_rectangle` | `x`, `y`, `width`, `height`, `r`, `g`, `b`, `a`, `fill`, `thickness` | Draw a filled or outlined rectangle |
+| `paint_rectangle` | `x`, `y`, `width`, `height`, `r`, `g`, `b`, `a`, `fill`, `thickness` | Draw filled or outlined rectangle via `node.paintRectangle()` |
 
 ### Edit operations (6)
 | Command | Args | Description |
@@ -302,9 +302,33 @@ Error responses include an `"error"` key in the result:
 | `undo` | — | Undo last action |
 | `redo` | — | Redo last undone action |
 
+### Batch helpers (5)
+These compute results entirely server-side to avoid the LLM issuing one MCP call per pixel.
+
+| Command | Args | Description |
+|---------|------|-------------|
+| `draw_gradient` | `r1/g1/b1/a1`, `r2/g2/b2/a2`, `x`, `y`, `width`, `height`, `mode`, `angle` | Fill region with linear or radial gradient |
+| `draw_ellipse_filled` | `x`, `y`, `width`, `height`, `r`, `g`, `b`, `a` | Draw filled ellipse via `node.paintEllipse()` |
+| `draw_polygon_filled` | `points` (list of [x,y]), `r`, `g`, `b`, `a` | Draw filled polygon via `node.paintPolygon()` |
+| `flood_fill` | `x`, `y`, `r`, `g`, `b`, `a`, `tolerance` | Bucket-fill connected region from seed point |
+| `adjust_colors` | `brightness`, `contrast`, `hue_shift`, `x`, `y`, `width`, `height` | Adjust brightness/contrast/hue on a region |
+
+### Compound operations (6)
+These fold multiple common MCP round-trips into a single call.
+
+| Command | Replaces | Args |
+|---------|----------|------|
+| `clear_rect` | `select_rect` → `clear` → `deselect` (3→1) | `x`, `y`, `width`, `height` |
+| `add_filled_layer` | `add_layer` → `set_active_layer` → `fill_layer` (3→1) | `name`, `r`, `g`, `b`, `a` |
+| `apply_filter_to_layer` | `set_active_layer` → `apply_filter` (2→1) | `layer`, `filter`, `params` |
+| `paint_stroke_colored` | `set_foreground_color` → `set_brush_preset` → `set_brush_size` → `paint_stroke` (4→1) | `points`, `r`, `g`, `b`, `a`, `size`, `preset` |
+| `export_flat` | `flatten_image` → `export_document` (2→1) | `path` |
+| `scale_document` | `get_active_document_info` → compute → `resize_document` (3→1) | `factor` |
+
 ### Debug (2)
 | Command | Args | Description |
 |---------|------|-------------|
+| `ping` | — | Connection check, returns Krita version |
 | `list_actions` | `filter` | List all Krita action names (for debugging) |
 
 ## Key Development Notes

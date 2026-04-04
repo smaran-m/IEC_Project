@@ -73,17 +73,19 @@ Add to `claude_desktop_config.json`:
 }
 ```
 
-### Available Tools (69 total)
+### Available Tools (80 total)
 
 | Category | Tools |
 |----------|-------|
-| Documents | `create_document`, `open_document`, `save_document`, `export_document`, `close_document`, `resize_document`, `resize_canvas`, `crop_document`, `get_active_document_info`, `list_documents`, `set_active_document` |
-| Layers | `list_layers`, `add_layer`, `remove_layer`, `set_active_layer`, `get_active_layer_info`, `set_layer_visibility`, `set_layer_opacity`, `duplicate_layer`, `rename_layer`, `reorder_layer`, `merge_layer_down`, `merge_visible`, `flatten_image`, `set_layer_blend_mode`, `list_blend_modes`, `set_layer_locked`, `import_layer` |
-| Groups | `create_group`, `move_to_group` |
-| Masks | `create_transparency_mask`, `create_filter_mask`, `set_mask_data`, `fill_mask`, `toggle_mask`, `remove_mask` |
-| Selections | `select_rect`, `select_ellipse`, `select_all`, `deselect`, `invert_selection`, `get_selection_bounds` |
-| Filters | `list_filters`, `apply_filter`, `get_filter_config` |
-| Transform | `scale_layer`, `rotate_layer`, `mirror_layer`, `crop_layer` |
-| Drawing | `set_foreground_color`, `set_background_color`, `set_brush_preset`, `list_brush_presets`, `set_brush_size`, `fill_layer`, `fill_selection`, `set_pixel_data`, `get_pixel_data`, `paint_stroke`, `paint_rectangle`, `sample_color` |
-| Edit | `copy`, `cut`, `paste_as_layer`, `clear`, `undo`, `redo` |
-| Debug | `list_actions`, `ping` |
+| Documents (11) | `create_document`, `open_document`, `save_document`, `export_document`, `close_document`, `resize_document`, `resize_canvas`, `crop_document`, `get_active_document_info`, `list_documents`, `set_active_document` |
+| Layers (17) | `list_layers`, `add_layer`, `remove_layer`, `set_active_layer`, `get_active_layer_info`, `set_layer_visibility`, `set_layer_opacity`, `duplicate_layer`, `rename_layer`, `reorder_layer`, `merge_down`, `merge_visible`, `flatten_image`, `set_layer_blend_mode`, `list_blend_modes`, `set_layer_locked`, `import_layer` |
+| Groups (2) | `create_group`, `move_to_group` |
+| Masks (6) | `create_transparency_mask`, `create_filter_mask`, `set_mask_data`, `fill_mask`, `toggle_mask`, `remove_mask` |
+| Selections (6) | `select_rect`, `select_ellipse`, `select_all`, `deselect`, `invert_selection`, `get_selection_bounds` |
+| Filters (3) | `list_filters`, `apply_filter`, `get_filter_config` |
+| Transform (4) | `scale_layer`, `rotate_layer`, `mirror_layer`, `crop_layer` |
+| Drawing (12) | `set_foreground_color`, `set_background_color`, `set_brush_preset`, `list_brush_presets`, `set_brush_size`, `fill_layer`, `fill_selection`, `set_pixel_data`, `get_pixel_data`, `paint_stroke`, `paint_rectangle`, `sample_color` |
+| Edit (6) | `copy`, `cut`, `paste_as_layer`, `clear`, `undo`, `redo` |
+| Batch helpers (5) | `draw_gradient`, `draw_ellipse_filled`, `draw_polygon_filled`, `flood_fill`, `adjust_colors` |
+| Compound (6) | `clear_rect`, `add_filled_layer`, `apply_filter_to_layer`, `paint_stroke_colored`, `export_flat`, `scale_document` |
+| Debug (2) | `ping`, `list_actions` |

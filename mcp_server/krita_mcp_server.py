@@ -880,5 +880,209 @@ async def list_actions(filter: str = "") -> str:
     return json.dumps(result, indent=2)
 
 
+# Compound / convenience tools
+# Each folds multiple common MCP round-trips into a single call.
+
+@mcp.tool()
+async def clear_rect(x: int, y: int, width: int, height: int) -> str:
+    """Clear (make transparent) a rectangular region on the active layer in one call.
+    Use this instead of select_rect → clear → deselect (3 calls → 1).
+
+    Args:
+        x/y: Top-left corner
+        width/height: Size of region
+    """
+    result = await send_command("clear_rect", {"x": x, "y": y, "width": width, "height": height})
+    return json.dumps(result, indent=2)
+
+
+@mcp.tool()
+async def add_filled_layer(name: str, r: int, g: int, b: int, a: int = 255) -> str:
+    """Create a new layer and fill it with a solid color in one call.
+    Use this instead of add_layer → set_active_layer → fill_layer (3 calls → 1).
+
+    Args:
+        name: Layer name
+        r/g/b/a: Fill color (RGBA 0-255)
+    """
+    result = await send_command("add_filled_layer", {"name": name, "r": r, "g": g, "b": b, "a": a})
+    return json.dumps(result, indent=2)
+
+
+@mcp.tool()
+async def apply_filter_to_layer(layer: str, filter: str, params: dict | None = None) -> str:
+    """Apply a filter to a named layer without needing to set it active first.
+    Use this instead of set_active_layer → apply_filter (2 calls → 1).
+
+    Args:
+        layer: Name of the layer to apply the filter to
+        filter: Filter name (use list_filters to see available filters)
+        params: Optional filter parameters dict
+    """
+    args: dict = {"layer": layer, "filter": filter}
+    if params:
+        args["params"] = params
+    result = await send_command("apply_filter_to_layer", args)
+    return json.dumps(result, indent=2)
+
+
+@mcp.tool()
+async def paint_stroke_colored(
+    points: list[list[float]],
+    r: int = 0, g: int = 0, b: int = 0, a: int = 255,
+    size: float | None = None,
+    preset: str | None = None,
+) -> str:
+    """Set color, brush size, preset, and paint a stroke all in one call.
+    Use this instead of set_foreground_color → set_brush_preset → set_brush_size → paint_stroke (4 calls → 1).
+
+    Args:
+        points: List of [x, y] or [x, y, pressure] coordinates
+        r/g/b/a: Stroke color (RGBA 0-255)
+        size: Optional brush size in pixels
+        preset: Optional brush preset name
+    """
+    args: dict = {"points": points, "r": r, "g": g, "b": b, "a": a}
+    if size is not None:
+        args["size"] = size
+    if preset is not None:
+        args["preset"] = preset
+    result = await send_command("paint_stroke_colored", args)
+    return json.dumps(result, indent=2)
+
+
+@mcp.tool()
+async def export_flat(path: str) -> str:
+    """Flatten the document and export to a file in one call.
+    Use this instead of flatten_image → export_document (2 calls → 1).
+
+    Args:
+        path: Absolute file path for the export (e.g. C:/images/output.png)
+    """
+    result = await send_command("export_flat", {"path": path})
+    return json.dumps(result, indent=2)
+
+
+@mcp.tool()
+async def scale_document(factor: float) -> str:
+    """Scale the document by a multiplier rather than absolute pixel dimensions.
+    Use this instead of get_active_document_info → compute → resize_document (3 calls → 1).
+
+    Args:
+        factor: Scale multiplier (e.g. 0.5 = half size, 2.0 = double size)
+    """
+    result = await send_command("scale_document", {"factor": factor})
+    return json.dumps(result, indent=2)
+
+
+# Batch helpers
+# These perform multi-pixel operations in a single command to avoid the LLM
+# falling back to issuing one MCP call per pixel.
+
+@mcp.tool()
+async def draw_gradient(
+    r1: int, g1: int, b1: int,
+    r2: int, g2: int, b2: int,
+    x: int = 0, y: int = 0, width: int = 0, height: int = 0,
+    a1: int = 255, a2: int = 255,
+    mode: str = "linear",
+    angle: float = 0.0,
+) -> str:
+    """Fill a region with a gradient between two colors. Computed server-side in one call.
+
+    Args:
+        r1/g1/b1/a1: Start color (RGBA 0-255)
+        r2/g2/b2/a2: End color (RGBA 0-255)
+        x/y/width/height: Region (defaults to full layer)
+        mode: 'linear' or 'radial'
+        angle: Angle in degrees for linear gradient (0 = left→right, 90 = top→bottom)
+    """
+    result = await send_command("draw_gradient", {
+        "r1": r1, "g1": g1, "b1": b1, "a1": a1,
+        "r2": r2, "g2": g2, "b2": b2, "a2": a2,
+        "x": x, "y": y, "width": width, "height": height,
+        "mode": mode, "angle": angle,
+    })
+    return json.dumps(result, indent=2)
+
+
+@mcp.tool()
+async def draw_ellipse_filled(
+    x: int, y: int, width: int, height: int,
+    r: int = 0, g: int = 0, b: int = 0, a: int = 255,
+) -> str:
+    """Draw a filled ellipse or circle on the active layer. Computed server-side in one call (no anti-aliasing; for smooth circles use select_ellipse + fill_selection instead).
+
+    Args:
+        x/y: Top-left corner of the bounding box
+        width/height: Size of the ellipse bounding box
+        r/g/b/a: Fill color (RGBA 0-255)
+    """
+    result = await send_command("draw_ellipse_filled", {
+        "x": x, "y": y, "width": width, "height": height,
+        "r": r, "g": g, "b": b, "a": a,
+    })
+    return json.dumps(result, indent=2)
+
+
+@mcp.tool()
+async def draw_polygon_filled(
+    points: list[list[int]],
+    r: int = 0, g: int = 0, b: int = 0, a: int = 255,
+) -> str:
+    """Draw a filled polygon on the active layer using scan-line fill. Computed server-side in one call (no anti-aliasing; edges may appear jagged for diagonal lines).
+
+    Args:
+        points: List of [x, y] coordinate pairs (minimum 3)
+        r/g/b/a: Fill color (RGBA 0-255)
+    """
+    result = await send_command("draw_polygon_filled", {
+        "points": points, "r": r, "g": g, "b": b, "a": a,
+    })
+    return json.dumps(result, indent=2)
+
+
+@mcp.tool()
+async def flood_fill(
+    x: int, y: int,
+    r: int = 0, g: int = 0, b: int = 0, a: int = 255,
+    tolerance: int = 15,
+) -> str:
+    """Bucket-fill a connected region of similar color at a seed point. Computed server-side in one call.
+
+    Args:
+        x/y: Seed point coordinate
+        r/g/b/a: Fill color (RGBA 0-255)
+        tolerance: How similar colors need to be to flood (0 = exact, 255 = everything)
+    """
+    result = await send_command("flood_fill", {
+        "x": x, "y": y, "r": r, "g": g, "b": b, "a": a,
+        "tolerance": tolerance,
+    })
+    return json.dumps(result, indent=2)
+
+
+@mcp.tool()
+async def adjust_colors(
+    brightness: int = 0,
+    contrast: int = 0,
+    hue_shift: float = 0.0,
+    x: int = 0, y: int = 0, width: int = 0, height: int = 0,
+) -> str:
+    """Adjust brightness, contrast, and hue of a region in one call. Computed server-side.
+
+    Args:
+        brightness: Additive brightness offset (-255 to 255)
+        contrast: Contrast adjustment (-255 to 255)
+        hue_shift: Hue rotation in degrees (0-360)
+        x/y/width/height: Region to adjust (defaults to full layer)
+    """
+    result = await send_command("adjust_colors", {
+        "brightness": brightness, "contrast": contrast, "hue_shift": hue_shift,
+        "x": x, "y": y, "width": width, "height": height,
+    })
+    return json.dumps(result, indent=2)
+
+
 if __name__ == "__main__":
     mcp.run()
