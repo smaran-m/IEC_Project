@@ -10,7 +10,10 @@ No third-party dependencies. No binary wheels. No subprocess.
 """
 
 import json
+import os
+import platform
 import socket
+import ssl
 import traceback
 import urllib.error
 import urllib.request
@@ -18,6 +21,44 @@ import urllib.request
 from PyQt5.QtCore import QObject, pyqtSignal, pyqtSlot
 
 from .tool_schemas import TOOL_DEFS, tool_command_and_args
+
+
+def _build_ssl_context():
+    """Return an SSL context that can verify api.anthropic.com on Krita's
+    bundled Python. Krita on macOS ships a CPython without a linked CA
+    trust store, so ssl.create_default_context() fails on HTTPS with
+    CERTIFICATE_VERIFY_FAILED. Point the context at the OS-provided cert
+    bundle for each platform.
+
+    - macOS: LibreSSL/system bundle at /etc/ssl/cert.pem (shipped by Apple
+      since macOS 10.13).
+    - Linux: distro bundle at one of the usual paths.
+    - Windows: ssl.create_default_context() already uses the Windows cert
+      store, nothing extra needed.
+    """
+    ctx = ssl.create_default_context()
+    system = platform.system()
+    if system == "Darwin":
+        candidates = ["/etc/ssl/cert.pem", "/System/Library/OpenSSL/cert.pem"]
+    elif system == "Linux":
+        candidates = [
+            "/etc/ssl/certs/ca-certificates.crt",
+            "/etc/ssl/certs/ca-bundle.crt",
+            "/etc/pki/tls/certs/ca-bundle.crt",
+        ]
+    else:
+        candidates = []
+    for path in candidates:
+        if os.path.isfile(path):
+            try:
+                ctx.load_verify_locations(cafile=path)
+            except Exception:
+                continue
+            break
+    return ctx
+
+
+_SSL_CONTEXT = _build_ssl_context()
 
 
 ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
@@ -103,7 +144,7 @@ def _post_anthropic(api_key, payload, timeout=120.0):
         },
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with urllib.request.urlopen(req, timeout=timeout, context=_SSL_CONTEXT) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         body = e.read().decode("utf-8", errors="replace") if e.fp else ""
