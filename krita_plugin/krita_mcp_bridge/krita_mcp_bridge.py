@@ -226,10 +226,19 @@ class CommandHandler(QObject):
         if node is None:
             return {"error": f"Layer not found: {name}"}
         clone = node.duplicate()
+        # Krita's node.duplicate() preserves the name, which breaks any
+        # later lookup by name. Give the clone a unique suffix so callers
+        # can refer to the original and the copy unambiguously.
+        new_name = args.get("new_name") or f"{name} Copy"
+        i = 2
+        while self._find_node(doc.rootNode(), new_name) is not None:
+            new_name = f"{name} Copy {i}"
+            i += 1
+        clone.setName(new_name)
         parent = node.parentNode()
         parent.addChildNode(clone, node)
         doc.refreshProjection()
-        return {"name": clone.name(), "type": clone.type()}
+        return {"name": clone.name(), "original": name, "type": clone.type()}
 
     def cmd_rename_layer(self, args):
         doc = Krita.instance().activeDocument()
@@ -291,7 +300,10 @@ class CommandHandler(QObject):
         doc = Krita.instance().activeDocument()
         if doc is None:
             return {"error": "No active document"}
-        doc.flattenImage()
+        # Krita's API is doc.flatten(), not flattenImage() — Document.h in
+        # Krita 5.2.9 exposes only flatten(). Flattens every layer in the
+        # image regardless of visibility.
+        doc.flatten()
         doc.refreshProjection()
         return {"success": True}
 
@@ -1201,10 +1213,144 @@ class CommandHandler(QObject):
         doc.refreshProjection()
         return {"width": doc.width(), "height": doc.height(), "factor": factor}
 
+    def cmd_add_filter_layer(self, args):
+        """Add a fully-configured filter layer at the top of the stack.
+
+        Unlike add_layer(type="filterlayer"), this binds the filter + params
+        to the layer via doc.createFilterLayer() so it actually renders.
+        """
+        from krita import Selection
+        doc = Krita.instance().activeDocument()
+        if doc is None:
+            return {"error": "No active document"}
+        name = args.get("name", "Filter Layer")
+        filter_name = args.get("filter")
+        if not filter_name:
+            return {"error": "Missing 'filter' argument"}
+        app = Krita.instance()
+        f = app.filter(filter_name)
+        if f is None:
+            return {"error": f"Filter not found: {filter_name}"}
+        params = args.get("params", {}) or {}
+        config = f.configuration()
+        if config and params:
+            for k, v in params.items():
+                config.setProperty(k, v)
+            f.setConfiguration(config)
+        sel = Selection()
+        sel.select(0, 0, doc.width(), doc.height(), 255)
+        layer = doc.createFilterLayer(name, f, sel)
+        doc.rootNode().addChildNode(layer, None)
+        doc.refreshProjection()
+        return {"name": layer.name(), "type": layer.type(), "filter": filter_name}
+
+    def cmd_copy_alpha_as_mask(self, args):
+        """Copy the alpha channel of source_layer onto a new transparency mask
+        on target_layer. Server-side: no pixels cross TCP.
+
+        Only supports U8 documents (8-bit per channel). For higher depths,
+        refuses with a clear error so callers know to convert or use a
+        different approach.
+
+        Uses projectionPixelData() so we get the *rendered* alpha of the
+        source layer (honouring any masks or effects it already has),
+        rather than its raw stored pixels. For imported rasters the two
+        are identical, but for composed groups it matters.
+        """
+        doc = Krita.instance().activeDocument()
+        if doc is None:
+            return {"error": "No active document"}
+        depth = doc.colorDepth()
+        if depth != "U8":
+            return {"error": f"copy_alpha_as_mask only supports U8 documents; this document is {depth}. Convert with Image > Convert Image Color Space."}
+        source_name = args.get("source_layer")
+        target_name = args.get("target_layer")
+        mask_name = args.get("mask_name", "Alpha Cut")
+        if not source_name:
+            return {"error": "Missing 'source_layer' argument"}
+        if not target_name:
+            return {"error": "Missing 'target_layer' argument"}
+        source = self._find_node(doc.rootNode(), source_name)
+        if source is None:
+            return {"error": f"Source layer not found: {source_name}"}
+        target = self._find_node(doc.rootNode(), target_name)
+        if target is None:
+            return {"error": f"Target layer not found: {target_name}"}
+        w, h = doc.width(), doc.height()
+        # projectionPixelData reflects what the user actually sees for that
+        # layer (after its own masks/effects), which is what "silhouette"
+        # means to a human.
+        raw = source.projectionPixelData(0, 0, w, h)
+        if raw is None:
+            return {"error": "Could not read projection pixel data from source layer"}
+        data = bytes(raw)
+        if len(data) != w * h * 4:
+            return {"error": f"Unexpected pixel buffer size: got {len(data)} bytes, expected {w * h * 4} (U8 BGRA)"}
+        alpha = data[3::4]
+        # Diagnostic histogram: helps spot the "PNG with solid-color background,
+        # no real alpha" failure mode where every pixel comes back opaque.
+        zero_count = alpha.count(0)
+        full_count = alpha.count(255)
+        alpha_min = min(alpha) if alpha else 0
+        alpha_max = max(alpha) if alpha else 0
+
+        # Build a Selection populated with the alpha bytes. Two things to
+        # know (both from Krita 5.2.9 libkis source):
+        #   1. Node.setPixelData() silently fails on masks: a freshly-created
+        #      mask has no backing KisSelection, so paintDevice() is null
+        #      and pixel writes are dropped.
+        #   2. doc.createNode("transparencymask") returns a *generic* Node,
+        #      not a TransparencyMask, so setSelection() isn't exposed.
+        #      The typed factory doc.createTransparencyMask(name) returns the
+        #      proper TransparencyMask with setSelection() available.
+        from krita import Selection
+        sel = Selection()
+        sel.setPixelData(QByteArray(alpha), 0, 0, w, h)
+
+        mask = doc.createTransparencyMask(mask_name)
+        target.addChildNode(mask, None)
+        mask.setSelection(sel)
+        doc.refreshProjection()
+
+        mask_bounds = mask.bounds()
+        target_bounds = target.bounds()
+
+        return {
+            "mask": mask.name(),
+            "source": source_name,
+            "target": target_name,
+            "width": w,
+            "height": h,
+            "alpha_stats": {
+                "min": alpha_min,
+                "max": alpha_max,
+                "fully_transparent_pixels": zero_count,
+                "fully_opaque_pixels": full_count,
+                "total_pixels": w * h,
+            },
+            "mask_bounds": {"x": mask_bounds.x(), "y": mask_bounds.y(), "width": mask_bounds.width(), "height": mask_bounds.height()},
+            "target_bounds": {"x": target_bounds.x(), "y": target_bounds.y(), "width": target_bounds.width(), "height": target_bounds.height()},
+            "warning": (
+                "Source appears to have no real alpha channel (every pixel is fully opaque). "
+                "The sprite sheet likely has a solid-color background instead of transparency — "
+                "a copy-alpha mask will mask nothing."
+            ) if zero_count == 0 else None,
+        }
+
     # ── Mask commands ──────────────────────────────────────────────────
 
     def cmd_create_transparency_mask(self, args):
-        """Create a transparency mask on a layer."""
+        """Create a transparency mask on a layer, initialized fully opaque.
+
+        Uses the typed Document.createTransparencyMask() factory plus a
+        populated Selection so the mask has a real KisSelection backing it.
+        doc.createNode("transparencymask") returns a generic Node whose
+        setPixelData silently drops writes because its paintDevice() is null.
+        Once the mask is properly initialized here, later fill_mask /
+        set_mask_data calls through Node.setPixelData do work because
+        paintDevice() resolves through the now-non-null selection.
+        """
+        from krita import Selection
         doc = Krita.instance().activeDocument()
         if doc is None:
             return {"error": "No active document"}
@@ -1215,13 +1361,12 @@ class CommandHandler(QObject):
         node = self._find_node(doc.rootNode(), layer_name)
         if node is None:
             return {"error": f"Layer not found: {layer_name}"}
-        mask = doc.createNode(mask_name, "transparencymask")
+        w, h = doc.width(), doc.height()
+        sel = Selection()
+        sel.setPixelData(QByteArray(bytes([255]) * (w * h)), 0, 0, w, h)
+        mask = doc.createTransparencyMask(mask_name)
         node.addChildNode(mask, None)
-        # Default: fully opaque (white)
-        bounds = node.bounds()
-        if bounds.width() > 0 and bounds.height() > 0:
-            white = bytes([255]) * (bounds.width() * bounds.height())
-            mask.setPixelData(QByteArray(white), bounds.x(), bounds.y(), bounds.width(), bounds.height())
+        mask.setSelection(sel)
         doc.refreshProjection()
         return {"mask": mask.name(), "layer": node.name()}
 
@@ -1487,13 +1632,32 @@ class CommandHandler(QObject):
         return info
 
     def cmd_merge_visible(self, args):
-        """Merge all visible layers."""
+        """Merge all *visible* top-level layers into one paint layer, leaving
+        hidden layers alone. Implemented via repeated Node.mergeDown() since
+        Krita 5.2.9's Document API has no direct merge-visible method and
+        doc.flatten() ignores visibility."""
         doc = Krita.instance().activeDocument()
         if doc is None:
             return {"error": "No active document"}
-        doc.flattenImage()
+        root = doc.rootNode()
+        steps = 0
+        # Each pass finds the topmost visible child and calls mergeDown,
+        # which collapses it into the first visible layer underneath.
+        # Repeats until <=1 visible layer remains at the top level. A safety
+        # cap prevents infinite loops if mergeDown fails silently.
+        MAX_PASSES = 256
+        while steps < MAX_PASSES:
+            visible = [c for c in root.childNodes() if c.visible()]
+            if len(visible) <= 1:
+                break
+            # childNodes() is bottom-to-top; the last element is the topmost.
+            top = visible[-1]
+            merged = top.mergeDown()
+            if merged is None:
+                break
+            steps += 1
         doc.refreshProjection()
-        return {"success": True}
+        return {"success": True, "merges": steps}
 
     def cmd_import_layer(self, args):
         """Import an image file as a new layer."""
@@ -1707,7 +1871,26 @@ class KritaMCPBridge(Extension):
         self.handler = None
 
     def setup(self):
-        pass
+        self._start_server(silent=True)
+
+    def _start_server(self, silent=False):
+        if self.tcp_server is not None:
+            return True
+        self.handler = CommandHandler()
+        self.tcp_server = TcpBridgeServer(self.handler, DEFAULT_PORT)
+        if self.tcp_server.start():
+            return True
+        if not silent:
+            print(f"[MCP Bridge] Failed to start on port {DEFAULT_PORT}")
+        self.tcp_server = None
+        self.handler = None
+        return False
+
+    def _stop_server(self):
+        if self.tcp_server is not None:
+            self.tcp_server.stop()
+            self.tcp_server = None
+            self.handler = None
 
     def createActions(self, window):
         action = window.createAction("mcp_bridge_toggle", "MCP Bridge: Start/Stop", "tools/scripts")
@@ -1718,21 +1901,14 @@ class KritaMCPBridge(Extension):
         qwin = window.qwindow() if window else None
 
         if self.tcp_server is not None:
-            self.tcp_server.stop()
-            self.tcp_server = None
-            self.handler = None
+            self._stop_server()
             print("[MCP Bridge] Server stopped by user")
             QMessageBox.information(qwin, "MCP Bridge", "MCP Bridge server stopped.")
         else:
-            self.handler = CommandHandler()
-            self.tcp_server = TcpBridgeServer(self.handler, DEFAULT_PORT)
-            if self.tcp_server.start():
+            if self._start_server():
                 QMessageBox.information(qwin, "MCP Bridge", f"MCP Bridge server started on port {DEFAULT_PORT}.")
             else:
-                error = self.tcp_server.server.errorString()
-                QMessageBox.critical(qwin, "MCP Bridge", f"Failed to start server on port {DEFAULT_PORT}:\n{error}")
-                self.tcp_server = None
-                self.handler = None
+                QMessageBox.critical(qwin, "MCP Bridge", f"Failed to start server on port {DEFAULT_PORT}.")
 
 
 #  Register the extension

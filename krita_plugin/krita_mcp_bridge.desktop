@@ -4,4 +4,4 @@ ServiceTypes=Krita/PythonPlugin
 X-KDE-Library=krita_mcp_bridge
 X-Python-2-Compatible=false
 Name=MCP Bridge
-Comment=TCP server bridge that allows external MCP servers to control Krita
+Comment=In-Krita chat with Claude + TCP bridge for external MCP clients

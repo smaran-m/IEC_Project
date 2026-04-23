@@ -1,2 +1,5 @@
 .claude*
 test_documents*
+krita_mcp_bridge.zip
+__pycache__/
+*.pyc
