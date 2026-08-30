@@ -3,3 +3,12 @@ test_documents*
 krita_mcp_bridge.zip
 __pycache__/
 *.pyc
+.venv/
+venv/
+.pytest_cache/
+.coverage
+htmlcov/
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
